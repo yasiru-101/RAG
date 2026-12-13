@@ -1,0 +1,53 @@
+# Project metadata, runtime dependencies, dev test tools, and CLI entrypoint
+[project]
+name = "rag"
+version = "0.1.0"
+description = "Citation-grounded RAG Q&A assistant for university AI module lecture notes"
+readme = "README.md"
+authors = [
+    { name = "yasiru-101", email = "yasiru2004raveen@gmail.com" }
+]
+# Target Python 3.14+ as configured for this workspace
+requires-python = ">=3.14"
+
+dependencies = [
+    # Anthropic SDK for Claude Sonnet (native Citations API) and Claude Haiku (query rewriting)
+    "anthropic>=2.12.0",
+    # Loads local .env overrides into environment variables
+    "python-dotenv>=1.2.4",
+    # Fast digital PDF parsing with reading-order text blocks and font-size metadata
+    "pymupdf>=1.25.0",
+    # Local ONNX CPU embeddings (BAAI/bge-small-en-v1.5) with Python 3.14 wheel support
+    "fastembed>=0.9.1",
+    # Vectorized cosine similarity over stored float32 chunk embedding matrices
+    "numpy>=2.2.0",
+    # Decoupled REST API backend ready for both built-in UI and future website widget
+    "fastapi>=0.115.0",
+    # ASGI server to serve FastAPI locally or in production
+    "uvicorn[standard]>=0.34.0",
+    # Strict runtime data contracts shared across all RAG layers
+    "pydantic>=2.10.0",
+    # Typed .env settings loader built on Pydantic v2
+    "pydantic-settings>=2.7.0",
+    # Clean terminal tables and formatted citation output for `uv run rag` commands
+    "rich>=13.9.0",
+]
+
+[dependency-groups]
+# Offline test runner and FastAPI HTTP test client dependencies
+dev = [
+    # Core test runner for all phases
+    "pytest>=8.3.0",
+    # Async test support for FastAPI lifespan/service tests
+    "pytest-asyncio>=0.25.0",
+    # Required by FastAPI TestClient for in-process endpoint testing
+    "httpx>=0.28.0",
+]
+
+[project.scripts]
+# Exposes `uv run rag <command>` pointing to src/rag/__init__.py:main
+rag = "rag:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"

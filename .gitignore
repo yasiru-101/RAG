@@ -1,0 +1,25 @@
+# .gitignore — Exclude secrets, virtual environments, caches, and generated SQLite index files
+
+# Local environment overrides and API keys
+.env
+
+# Python virtual environment, test cache, and compiled bytecode
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated SQLite index and Write-Ahead Logging (WAL) sidecar files
+data/rag.db
+data/rag.db-wal
+data/rag.db-shm
+
+# Local FastEmbed model cache if stored inside the repository
+.fastembed_cache/
+
+# Next.js AI teaching website dependencies, build artifacts, and local env files
+web/node_modules/
+web/.next/
+web/out/
+web/.env*.local
+web/next-env.d.ts
