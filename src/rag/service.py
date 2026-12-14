@@ -36,8 +36,17 @@ class RAGService:
     def from_settings(cls, settings: Settings) -> "RAGService":
         """Build a production RAGService backed by SQLiteRAGStore and FastEmbedder."""
         store = SQLiteRAGStore(settings.db_path)
-        embedder = FastEmbedder(settings.embedding_model)
+        embedder = FastEmbedder(
+            settings.embedding_model,
+            cache_dir=settings.fastembed_cache_dir,
+        )
         return cls(settings=settings, store=store, embedder=embedder)
+
+    def warm_up(self) -> None:
+        """Pre-load embedding weights when supported so the first user query has zero cold start."""
+        warm_fn = getattr(self.embedder, "warm_up", None)
+        if callable(warm_fn):
+            warm_fn()
 
     def __enter__(self) -> "RAGService":
         """Support `with RAGService.from_settings(...) as svc:` lifecycle management."""

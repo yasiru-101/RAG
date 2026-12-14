@@ -31,6 +31,13 @@ def test_settings_defaults_without_dotenv() -> None:
     assert settings.top_k == 6
     assert settings.min_relevance_score == pytest.approx(0.40)
     assert settings.cors_origins == ["*"]
+    assert settings.rate_limit_per_minute == 15
+    assert settings.fastembed_cache_dir is None
+    assert settings.warm_up_embedder_on_startup is False
+
+    # Blank FASTEMBED_CACHE_DIR="" in `.env` must normalize to None rather than Path(".")
+    blank_cache = Settings(_env_file=None, fastembed_cache_dir="   ")
+    assert blank_cache.fastembed_cache_dir is None
 
 
 def test_settings_cors_origins_parsing() -> None:
@@ -62,6 +69,9 @@ def test_settings_validation_bounds() -> None:
     # Overlap equal to or exceeding chunk size prevents forward progress in sliding chunkers
     with pytest.raises(ValidationError):
         Settings(_env_file=None, chunk_size_chars=500, chunk_overlap_chars=500)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, rate_limit_per_minute=-1)
 
 
 def test_settings_require_api_key() -> None:

@@ -1,5 +1,6 @@
 """Local embedding abstraction and lazy-loaded FastEmbed ONNX CPU wrapper."""
 
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
@@ -31,9 +32,15 @@ def _l2_normalize(vectors: np.ndarray) -> np.ndarray:
 class FastEmbedder:
     """Lazy-loading local ONNX embedder backed by `fastembed.TextEmbedding`."""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5") -> None:
-        """Store model identifier while deferring ONNX initialization until first embed call."""
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-small-en-v1.5",
+        cache_dir: str | Path | None = None,
+    ) -> None:
+        """Store model identifier and optional cache path while deferring ONNX load."""
         self.model_name = model_name
+        # Convert Path to string when provided so fastembed receives a standard str path
+        self.cache_dir = str(cache_dir) if cache_dir is not None else None
         # Defer loading ONNX weights so offline tests or status checks avoid startup overhead
         self._model = None
 
@@ -42,8 +49,19 @@ class FastEmbedder:
         if self._model is None:
             from fastembed import TextEmbedding
 
-            self._model = TextEmbedding(model_name=self.model_name)
+            # Omit cache_dir when None to preserve compatibility with single-arg test doubles
+            if self.cache_dir is not None:
+                self._model = TextEmbedding(
+                    model_name=self.model_name,
+                    cache_dir=self.cache_dir,
+                )
+            else:
+                self._model = TextEmbedding(model_name=self.model_name)
         return self._model
+
+    def warm_up(self) -> None:
+        """Eagerly load ONNX weights into memory (used at Docker build and API startup)."""
+        self._get_model()
 
     def embed_documents(self, texts: list[str]) -> np.ndarray:
         """Batch-embed document chunks into an L2-normalized float32 matrix."""

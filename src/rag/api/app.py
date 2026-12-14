@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anthropic
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from rag.api.rate_limit import InMemoryRateLimiter, extract_client_ip
 from rag.config import Settings, get_settings
 from rag.models import AnswerResponse, DocumentInfo
 from rag.service import RAGService
@@ -46,12 +47,21 @@ def create_app(
         nonlocal app_service
         if app_service is None:
             app_service = RAGService.from_settings(active_settings)
+        # Pre-load ONNX embedding weights during container boot so health probes stay truthful
+        if active_settings.warm_up_embedder_on_startup:
+            app_service.warm_up()
         app.state.rag = app_service
         try:
             yield
         finally:
             if owns_service and app_service is not None:
                 app_service.close()
+
+    # Guard /api/chat against abuse and protect Anthropic credits with per-IP rate limiting
+    rate_limiter = InMemoryRateLimiter(
+        max_requests=active_settings.rate_limit_per_minute,
+        window_seconds=60.0,
+    )
 
     app = FastAPI(
         title="University AI Module RAG API",
@@ -95,8 +105,19 @@ def create_app(
         return svc.list_documents()
 
     @app.post("/api/chat", response_model=AnswerResponse)
-    def chat(payload: ChatRequest) -> AnswerResponse:
+    def chat(payload: ChatRequest, request: Request) -> AnswerResponse:
         """Answer a student question with multi-turn memory and verified PDF citations."""
+        allowed, retry_after = rate_limiter.check(extract_client_ip(request))
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Too many requests. Please wait {retry_after} seconds "
+                    "before asking another question."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+
         svc: RAGService = app.state.rag
         try:
             return svc.answer(payload.question, session_id=payload.session_id)

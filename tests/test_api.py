@@ -12,6 +12,7 @@ import numpy as np
 import pymupdf
 
 from rag.api import create_app
+from rag.api.rate_limit import InMemoryRateLimiter
 from rag.cli import build_parser
 from rag.config import Settings
 from rag.generation import (
@@ -399,3 +400,90 @@ def test_ui_includes_markdown_katex_and_prompt_math_instructions(tmp_path: Path)
     assert "$$...$$" in GROUNDED_SYSTEM_PROMPT
     assert "$...$" in FALLBACK_SYSTEM_PROMPT
     assert "$$...$$" in FALLBACK_SYSTEM_PROMPT
+
+
+def test_chat_rate_limiting_per_client_ip(tmp_path: Path) -> None:
+    """Verify per-IP rate limiting blocks abusive bursts with HTTP 429 + Retry-After."""
+    quoted = "A* search uses f(n) = g(n) + h(n) and is optimal when h(n) is admissible."
+    reply = SimpleNamespace(
+        content=[
+            TextBlock(
+                type="text",
+                text="A* uses g(n) + h(n).",
+                citations=[
+                    CitationCharLocation(
+                        type="char_location",
+                        cited_text=quoted,
+                        document_index=0,
+                        document_title="Week03_Search.pdf (p. 1)",
+                        start_char_index=0,
+                        end_char_index=len(quoted),
+                    )
+                ],
+            )
+        ]
+    )
+    # Build service with a tight rate limit of 2 requests/min for deterministic testing
+    pdf_dir = tmp_path / "pdfs"
+    db_path = tmp_path / "rag.db"
+    _create_sample_lecture_pdf(pdf_dir)
+    settings = Settings(
+        _env_file=None,
+        anthropic_api_key="sk-ant-test",
+        pdf_dir=pdf_dir,
+        db_path=db_path,
+        rate_limit_per_minute=2,
+    )
+    store = SQLiteRAGStore(db_path)
+    stub = _StubClient([reply, reply, reply])
+    service = RAGService(
+        settings=settings,
+        store=store,
+        embedder=_TopicEmbedder(),
+        rewriter=QueryRewriter(client=stub, settings=settings),
+        answerer=CitationAnswerer(client=stub, settings=settings),
+    )
+    service.ingest()
+
+    try:
+        app = create_app(service=service)
+        with TestClient(app) as client:
+            # First two requests from IP A succeed; third is blocked with HTTP 429
+            headers_a = {"X-Forwarded-For": "203.0.113.10, 10.0.0.1"}
+            assert client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_a).status_code == 200
+            assert client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_a).status_code == 200
+
+            blocked = client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_a)
+            assert blocked.status_code == 429
+            assert int(blocked.headers["retry-after"]) >= 1
+            assert "Too many requests" in blocked.json()["detail"]
+
+            # Different client IP B still gets its own independent quota
+            headers_b = {"X-Forwarded-For": "203.0.113.11"}
+            assert client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_b).status_code == 200
+    finally:
+        service.close()
+
+
+def test_rate_limiter_window_expiry_and_disable() -> None:
+    """Verify sliding window resets after 60s and max_requests=0 disables rate limiting."""
+    now = [100.0]
+    limiter = InMemoryRateLimiter(max_requests=2, window_seconds=60.0, clock=lambda: now[0])
+
+    assert limiter.check("1.2.3.4") == (True, 0)
+    now[0] = 110.0
+    assert limiter.check("1.2.3.4") == (True, 0)
+    # At t=120, oldest request (t=100) still has 40s remaining in the 60s window
+    now[0] = 120.0
+    allowed, retry_after = limiter.check("1.2.3.4")
+    assert allowed is False
+    assert retry_after == 40
+
+    # Advancing past t=160 expires the oldest request and allows a new one
+    now[0] = 160.1
+    assert limiter.check("1.2.3.4") == (True, 0)
+
+    # Setting max_requests=0 disables rate limiting entirely
+    unlimited = InMemoryRateLimiter(max_requests=0)
+    for _ in range(5):
+        assert unlimited.check("1.2.3.4") == (True, 0)

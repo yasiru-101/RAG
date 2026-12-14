@@ -131,6 +131,35 @@ def test_fast_embedder_lazy_loads_l2_normalizes_and_applies_bge_query_prefix(
     assert recorded_calls[2] == ["admissible heuristic"]
 
 
+def test_fast_embedder_cache_dir_and_warm_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify FastEmbedder forwards cache_dir to TextEmbedding and warm_up loads immediately."""
+    captured: list[dict] = []
+
+    class _MockCachedEmbedding:
+        """Captures constructor kwargs and stubs `.embed()`."""
+
+        def __init__(self, **kwargs) -> None:
+            captured.append(kwargs)
+
+        def embed(self, texts: list[str]):
+            return iter([[1.0, 0.0] for _ in texts])
+
+    fake_module = types.SimpleNamespace(TextEmbedding=_MockCachedEmbedding)
+    monkeypatch.setitem(sys.modules, "fastembed", fake_module)
+
+    cache_path = tmp_path / "model_cache"
+    embedder = FastEmbedder(model_name="BAAI/bge-small-en-v1.5", cache_dir=cache_path)
+    assert captured == []
+
+    # Calling warm_up() must trigger model creation eagerly before any user query arrives
+    embedder.warm_up()
+    assert captured == [
+        {"model_name": "BAAI/bge-small-en-v1.5", "cache_dir": str(cache_path)}
+    ]
+
+
 def test_sanitize_fts_query_handles_ai_notation_and_fts_operators() -> None:
     """Verify FTS5 sanitization keeps 'A'/'Q', escapes boolean keywords, and handles symbols."""
     q_astar = sanitize_fts_query("What is A* search?")

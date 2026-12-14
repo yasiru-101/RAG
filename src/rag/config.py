@@ -23,8 +23,11 @@ class Settings(BaseSettings):
     claude_model: str = "claude-sonnet-5-5"
     claude_rewrite_model: str = "claude-haiku-5-5"
 
-    # Local ONNX embedding model identifier
+    # Local ONNX embedding model identifier and optional pinned cache directory (e.g. in Docker)
     embedding_model: str = "BAAI/bge-small-en-v1.5"
+    fastembed_cache_dir: Path | None = None
+    # Pre-load ONNX weights during FastAPI startup when enabled in container environments
+    warm_up_embedder_on_startup: bool = False
 
     # Filesystem locations for input lecture PDFs and the persistent SQLite index
     pdf_dir: Path = Path("data/pdfs")
@@ -46,6 +49,17 @@ class Settings(BaseSettings):
 
     # CORS origins for FastAPI; NoDecode lets the validator parse comma-separated `.env` strings
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
+
+    # Per-client-IP sliding-window cap on POST /api/chat (0 disables rate limiting)
+    rate_limit_per_minute: int = Field(default=15, ge=0, le=1000)
+
+    @field_validator("fastembed_cache_dir", mode="before")
+    @classmethod
+    def _empty_cache_dir_to_none(cls, value: str | Path | None) -> Path | str | None:
+        """Treat blank `FASTEMBED_CACHE_DIR=` entries in `.env` as None instead of `Path('.')`."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("cors_origins", mode="before")
     @classmethod
