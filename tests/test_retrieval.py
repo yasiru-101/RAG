@@ -390,6 +390,29 @@ def test_sqlite_store_chat_session_history_window_and_clear(tmp_path: Path) -> N
         assert len(store.get_history("sess-b", max_turns=6)) == 2
 
 
+def test_sqlite_store_list_sessions_and_full_messages(tmp_path: Path) -> None:
+    """Verify sidebar session listing sorts newest-first and truncates long first questions."""
+    db_path = tmp_path / "rag.db"
+    long_q = "Explain how backpropagation computes gradients across multiple hidden layers in detail"
+    with SQLiteRAGStore(db_path) as store:
+        store.append_turn("sess-old", long_q, "Backprop applies the chain rule.")
+        store.append_turn("sess-old", "And learning rate?", "It scales each weight step.")
+        store.append_turn("sess-new", "What is SSE?", "Sum of Squared Errors.")
+
+        sessions = store.list_sessions(limit=10)
+        assert [s.session_id for s in sessions] == ["sess-new", "sess-old"]
+        assert sessions[0].title == "What is SSE?"
+        assert sessions[0].message_count == 2
+        assert sessions[1].message_count == 4
+        assert sessions[1].title.endswith("...")
+        assert len(sessions[1].title) == 60
+
+        full_old = store.get_session_messages("sess-old")
+        assert [t.role for t in full_old] == ["user", "assistant", "user", "assistant"]
+        assert full_old[0].content == long_q
+        assert full_old[-1].content == "It scales each weight step."
+
+
 def test_end_to_end_phase2_ingest_into_phase3_sqlite_hybrid_search(tmp_path: Path) -> None:
     """Verify Phase 2 PDF ingestion writes cleanly into Phase 3 SQLiteRAGStore for hybrid search."""
     pdf_dir = tmp_path / "pdfs"

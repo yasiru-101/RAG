@@ -47,11 +47,14 @@ class Settings(BaseSettings):
     min_relevance_score: float = Field(default=0.40, ge=0.0, le=1.0)
     max_history_turns: int = Field(default=6, ge=0, le=20)
 
-    # CORS origins for FastAPI; NoDecode lets the validator parse comma-separated `.env` strings
-    cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
-
-    # Per-client-IP sliding-window cap on POST /api/chat (0 disables rate limiting)
-    rate_limit_per_minute: int = Field(default=15, ge=0, le=1000)
+    # Local-only default CORS origins (supports the built-in UI and local Next.js web/ app)
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://localhost:3000",
+        ]
+    )
 
     @field_validator("fastembed_cache_dir", mode="before")
     @classmethod
@@ -68,8 +71,12 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             # Split on commas and discard empty fragments so trailing commas do not break CORS
             origins = [item.strip() for item in value.split(",") if item.strip()]
-            # Fall back to wildcard if the env variable is blank so local dev stays functional
-            return origins or ["*"]
+            # Fall back to safe local origins if the env variable is blank
+            return origins or [
+                "http://127.0.0.1:8000",
+                "http://localhost:8000",
+                "http://localhost:3000",
+            ]
         return value
 
     @model_validator(mode="after")

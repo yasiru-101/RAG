@@ -8,7 +8,7 @@ import threading
 
 import numpy as np
 
-from rag.models import ChatTurn, ChunkRecord, DocumentInfo
+from rag.models import ChatTurn, ChunkRecord, DocumentInfo, SessionSummary
 
 
 def sanitize_fts_query(raw_query: str) -> str:
@@ -367,3 +367,59 @@ class SQLiteRAGStore:
         with self._lock:
             self._conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
             self._conn.commit()
+
+    def list_sessions(self, limit: int = 30) -> list[SessionSummary]:
+        """List saved local chat sessions ordered most-recently-active first."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            # Fetch per-session counts, latest timestamp, and earliest user message as title
+            rows = self._conn.execute(
+                """
+                SELECT
+                    m.session_id,
+                    COUNT(*) AS message_count,
+                    MAX(m.created_at) AS updated_at,
+                    COALESCE(
+                        (
+                            SELECT u.content
+                            FROM chat_messages u
+                            WHERE u.session_id = m.session_id AND u.role = 'user'
+                            ORDER BY u.id ASC
+                            LIMIT 1
+                        ),
+                        'Untitled Chat'
+                    ) AS raw_title
+                FROM chat_messages m
+                GROUP BY m.session_id
+                ORDER BY MAX(m.id) DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+        summaries: list[SessionSummary] = []
+        for row in rows:
+            # Collapse newlines/whitespace and clamp sidebar titles cleanly to 60 characters
+            clean_title = " ".join(str(row["raw_title"]).split()).strip() or "Untitled Chat"
+            if len(clean_title) > 60:
+                clean_title = f"{clean_title[:57].rstrip()}..."
+            summaries.append(
+                SessionSummary(
+                    session_id=row["session_id"],
+                    title=clean_title,
+                    message_count=int(row["message_count"]),
+                    updated_at=row["updated_at"],
+                )
+            )
+        return summaries
+
+    def get_session_messages(self, session_id: str) -> list[ChatTurn]:
+        """Return every persisted message for `session_id` in chronological order."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT role, content FROM chat_messages "
+                "WHERE session_id = ? ORDER BY id ASC",
+                (session_id,),
+            ).fetchall()
+            return [ChatTurn(role=row["role"], content=row["content"]) for row in rows]

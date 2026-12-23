@@ -12,7 +12,6 @@ import numpy as np
 import pymupdf
 
 from rag.api import create_app
-from rag.api.rate_limit import InMemoryRateLimiter
 from rag.cli import build_parser
 from rag.config import Settings
 from rag.generation import (
@@ -342,11 +341,15 @@ def test_cli_parser_subcommands() -> None:
     assert ask_args.question == "What is BFS?"
     assert ask_args.session == "abc-123"
 
-    serve_args = parser.parse_args(["serve", "--host", "0.0.0.0", "--port", "9000", "--reload"])
+    serve_args = parser.parse_args(
+        ["serve", "--host", "0.0.0.0", "--port", "9000", "--reload", "--sync", "--open"]
+    )
     assert serve_args.command == "serve"
     assert serve_args.host == "0.0.0.0"
     assert serve_args.port == 9000
     assert serve_args.reload is True
+    assert serve_args.sync is True
+    assert serve_args.open is True
 
 
 def test_chat_surfaces_anthropic_api_errors_cleanly(tmp_path: Path) -> None:
@@ -379,19 +382,36 @@ def test_chat_surfaces_anthropic_api_errors_cleanly(tmp_path: Path) -> None:
 
 
 def test_ui_includes_markdown_katex_and_prompt_math_instructions(tmp_path: Path) -> None:
-    """Verify UI renders Markdown + KaTeX safely and prompts instruct standard LaTeX math."""
+    """Verify UI loads offline-bundled Markdown + KaTeX vendor assets with zero CDN links."""
     service = _build_test_service(tmp_path)
     try:
         app = create_app(service=service)
         with TestClient(app) as client:
             html = client.get("/").text
-            # Ensure Markdown parser, XSS sanitizer, KaTeX math renderer, and natural sorting exist
-            assert "katex" in html
-            assert "marked" in html
-            assert "DOMPurify" in html
+            # Confirm local vendor paths are used and external CDN references are gone
+            assert "cdn.jsdelivr.net" not in html
+            for asset_path in (
+                "/static/vendor/katex.min.css",
+                "/static/vendor/katex.min.js",
+                "/static/vendor/marked.min.js",
+                "/static/vendor/purify.min.js",
+            ):
+                assert asset_path in html
+                assert client.get(asset_path).status_code == 200
+
             assert "renderMarkdownWithMath" in html
-            assert "numeric: true" in html
             assert "askRAG" in html
+            assert "syncBtn" in html
+            assert "sessionList" in html
+            # Confirm simplified sidebar, brand title, dark mode toggle, help modal, and welcome text
+            assert "Chatbot for AI module" in html
+            assert "themeToggle" in html
+            assert "helpBtn" in html
+            assert "helpModal" in html
+            assert "Ask questions from your files." in html
+            assert '[data-theme="dark"]' in html
+            assert "Indexed Lecture PDFs" not in html
+            assert "statusBox" not in html
     finally:
         service.close()
 
@@ -402,14 +422,14 @@ def test_ui_includes_markdown_katex_and_prompt_math_instructions(tmp_path: Path)
     assert "$$...$$" in FALLBACK_SYSTEM_PROMPT
 
 
-def test_chat_rate_limiting_per_client_ip(tmp_path: Path) -> None:
-    """Verify per-IP rate limiting blocks abusive bursts with HTTP 429 + Retry-After."""
+def test_local_ingest_and_sessions_endpoints(tmp_path: Path) -> None:
+    """Verify POST /api/ingest detects new PDFs live and /api/sessions lists/loads history."""
     quoted = "A* search uses f(n) = g(n) + h(n) and is optimal when h(n) is admissible."
     reply = SimpleNamespace(
         content=[
             TextBlock(
                 type="text",
-                text="A* uses g(n) + h(n).",
+                text="A* uses f(n) = g(n) + h(n).",
                 citations=[
                     CitationCharLocation(
                         type="char_location",
@@ -423,67 +443,42 @@ def test_chat_rate_limiting_per_client_ip(tmp_path: Path) -> None:
             )
         ]
     )
-    # Build service with a tight rate limit of 2 requests/min for deterministic testing
-    pdf_dir = tmp_path / "pdfs"
-    db_path = tmp_path / "rag.db"
-    _create_sample_lecture_pdf(pdf_dir)
-    settings = Settings(
-        _env_file=None,
-        anthropic_api_key="sk-ant-test",
-        pdf_dir=pdf_dir,
-        db_path=db_path,
-        rate_limit_per_minute=2,
-    )
-    store = SQLiteRAGStore(db_path)
-    stub = _StubClient([reply, reply, reply])
-    service = RAGService(
-        settings=settings,
-        store=store,
-        embedder=_TopicEmbedder(),
-        rewriter=QueryRewriter(client=stub, settings=settings),
-        answerer=CitationAnswerer(client=stub, settings=settings),
-    )
-    service.ingest()
-
+    service = _build_test_service(tmp_path, responses=[reply])
     try:
         app = create_app(service=service)
         with TestClient(app) as client:
-            # First two requests from IP A succeed; third is blocked with HTTP 429
-            headers_a = {"X-Forwarded-For": "203.0.113.10, 10.0.0.1"}
-            assert client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_a).status_code == 200
-            assert client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_a).status_code == 200
+            # Initially no sessions exist
+            assert client.get("/api/sessions").json() == []
 
-            blocked = client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_a)
-            assert blocked.status_code == 429
-            assert int(blocked.headers["retry-after"]) >= 1
-            assert "Too many requests" in blocked.json()["detail"]
+            # Add a second PDF on disk while the app is running and trigger live sync
+            extra_pdf = service.settings.pdf_dir / "Week04_CSP.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page(width=595, height=842)
+            page.insert_text((72, 72), "Constraint Satisfaction Problems", fontsize=20)
+            page.insert_text((72, 120), "Backtracking checks constraints early.", fontsize=11)
+            doc.save(extra_pdf)
+            doc.close()
 
-            # Different client IP B still gets its own independent quota
-            headers_b = {"X-Forwarded-For": "203.0.113.11"}
-            assert client.post("/api/chat", json={"question": "What is A*?"}, headers=headers_b).status_code == 200
+            ingest_res = client.post("/api/ingest")
+            assert ingest_res.status_code == 200
+            summary = ingest_res.json()
+            assert summary["added"] == 1
+            assert summary["skipped"] == 1
+            assert summary["total_chunks"] == 2
+
+            # Start a chat and verify /api/sessions + /api/sessions/{id} expose it cleanly
+            chat_res = client.post("/api/chat", json={"question": "What formula does A* use?"})
+            assert chat_res.status_code == 200
+            sid = chat_res.json()["session_id"]
+
+            sessions = client.get("/api/sessions").json()
+            assert len(sessions) == 1
+            assert sessions[0]["session_id"] == sid
+            assert sessions[0]["title"] == "What formula does A* use?"
+            assert sessions[0]["message_count"] == 2
+
+            turns = client.get(f"/api/sessions/{sid}").json()
+            assert [t["role"] for t in turns] == ["user", "assistant"]
+            assert turns[0]["content"] == "What formula does A* use?"
     finally:
         service.close()
-
-
-def test_rate_limiter_window_expiry_and_disable() -> None:
-    """Verify sliding window resets after 60s and max_requests=0 disables rate limiting."""
-    now = [100.0]
-    limiter = InMemoryRateLimiter(max_requests=2, window_seconds=60.0, clock=lambda: now[0])
-
-    assert limiter.check("1.2.3.4") == (True, 0)
-    now[0] = 110.0
-    assert limiter.check("1.2.3.4") == (True, 0)
-    # At t=120, oldest request (t=100) still has 40s remaining in the 60s window
-    now[0] = 120.0
-    allowed, retry_after = limiter.check("1.2.3.4")
-    assert allowed is False
-    assert retry_after == 40
-
-    # Advancing past t=160 expires the oldest request and allows a new one
-    now[0] = 160.1
-    assert limiter.check("1.2.3.4") == (True, 0)
-
-    # Setting max_requests=0 disables rate limiting entirely
-    unlimited = InMemoryRateLimiter(max_requests=0)
-    for _ in range(5):
-        assert unlimited.check("1.2.3.4") == (True, 0)

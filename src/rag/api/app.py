@@ -4,18 +4,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anthropic
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from rag.api.rate_limit import InMemoryRateLimiter, extract_client_ip
 from rag.config import Settings, get_settings
-from rag.models import AnswerResponse, DocumentInfo
+from rag.models import AnswerResponse, ChatTurn, DocumentInfo, IngestSummary, SessionSummary
 from rag.service import RAGService
 
-# Path to the built-in zero-build single-page chat UI served at GET /
-_STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+# Path to the built-in static directory (HTML UI + offline-bundled KaTeX/Marked/DOMPurify assets)
+_STATIC_DIR = Path(__file__).parent / "static"
+_STATIC_INDEX = _STATIC_DIR / "index.html"
 
 
 class ChatRequest(BaseModel):
@@ -47,7 +48,7 @@ def create_app(
         nonlocal app_service
         if app_service is None:
             app_service = RAGService.from_settings(active_settings)
-        # Pre-load ONNX embedding weights during container boot so health probes stay truthful
+        # Pre-load ONNX embedding weights on startup when opted in via .env
         if active_settings.warm_up_embedder_on_startup:
             app_service.warm_up()
         app.state.rag = app_service
@@ -56,12 +57,6 @@ def create_app(
         finally:
             if owns_service and app_service is not None:
                 app_service.close()
-
-    # Guard /api/chat against abuse and protect Anthropic credits with per-IP rate limiting
-    rate_limiter = InMemoryRateLimiter(
-        max_requests=active_settings.rate_limit_per_minute,
-        window_seconds=60.0,
-    )
 
     app = FastAPI(
         title="University AI Module RAG API",
@@ -78,6 +73,10 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Serve offline vendor JS/CSS/fonts from src/rag/api/static/ under /static
+    if _STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     @app.get("/", response_class=HTMLResponse)
     def serve_ui() -> HTMLResponse:
@@ -104,20 +103,15 @@ def create_app(
         svc: RAGService = app.state.rag
         return svc.list_documents()
 
-    @app.post("/api/chat", response_model=AnswerResponse)
-    def chat(payload: ChatRequest, request: Request) -> AnswerResponse:
-        """Answer a student question with multi-turn memory and verified PDF citations."""
-        allowed, retry_after = rate_limiter.check(extract_client_ip(request))
-        if not allowed:
-            raise HTTPException(
-                status_code=429,
-                detail=(
-                    f"Too many requests. Please wait {retry_after} seconds "
-                    "before asking another question."
-                ),
-                headers={"Retry-After": str(retry_after)},
-            )
+    @app.post("/api/ingest", response_model=IngestSummary)
+    def ingest_pdfs() -> IngestSummary:
+        """Run incremental PDF folder sync on demand from the local UI sidebar."""
+        svc: RAGService = app.state.rag
+        return svc.ingest(force=False)
 
+    @app.post("/api/chat", response_model=AnswerResponse)
+    def chat(payload: ChatRequest) -> AnswerResponse:
+        """Answer a student question with multi-turn memory and verified PDF citations."""
         svc: RAGService = app.state.rag
         try:
             return svc.answer(payload.question, session_id=payload.session_id)
@@ -134,6 +128,18 @@ def create_app(
         except anthropic.APIError as exc:
             # Surface connection, timeout, or SDK-level Anthropic errors cleanly as HTTP 502
             raise HTTPException(status_code=502, detail=f"Anthropic API error: {exc}") from exc
+
+    @app.get("/api/sessions", response_model=list[SessionSummary])
+    def list_sessions() -> list[SessionSummary]:
+        """List saved local chat sessions ordered most-recently-active first."""
+        svc: RAGService = app.state.rag
+        return svc.list_sessions()
+
+    @app.get("/api/sessions/{session_id}", response_model=list[ChatTurn])
+    def get_session(session_id: str) -> list[ChatTurn]:
+        """Return full chronological message history for one saved chat session."""
+        svc: RAGService = app.state.rag
+        return svc.get_session_messages(session_id)
 
     @app.delete("/api/sessions/{session_id}")
     def reset_session(session_id: str) -> dict:

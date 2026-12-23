@@ -15,6 +15,7 @@ from rag.models import (
     IngestSummary,
     ParsedPage,
     RetrievedChunk,
+    SessionSummary,
 )
 
 
@@ -30,14 +31,26 @@ def test_settings_defaults_without_dotenv() -> None:
     assert settings.db_path == Path("data/rag.db")
     assert settings.top_k == 6
     assert settings.min_relevance_score == pytest.approx(0.40)
-    assert settings.cors_origins == ["*"]
-    assert settings.rate_limit_per_minute == 15
+    assert settings.cors_origins == [
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://localhost:3000",
+    ]
     assert settings.fastembed_cache_dir is None
     assert settings.warm_up_embedder_on_startup is False
 
     # Blank FASTEMBED_CACHE_DIR="" in `.env` must normalize to None rather than Path(".")
     blank_cache = Settings(_env_file=None, fastembed_cache_dir="   ")
     assert blank_cache.fastembed_cache_dir is None
+
+    # Verify SessionSummary validates saved sidebar chat metadata
+    summary = SessionSummary(
+        session_id="sess-1",
+        title="What is A* search?",
+        message_count=4,
+        updated_at="2026-12-23T00:00:00+00:00",
+    )
+    assert summary.message_count == 4
 
 
 def test_settings_cors_origins_parsing() -> None:
@@ -49,9 +62,13 @@ def test_settings_cors_origins_parsing() -> None:
     )
     assert csv_settings.cors_origins == ["http://localhost:3000", "https://ai.uni.edu"]
 
-    # Blank string should fall back safely to wildcard instead of leaving an empty allowlist
+    # Blank string should fall back safely to local-only origins instead of wildcard
     blank_settings = Settings(_env_file=None, cors_origins="   ")
-    assert blank_settings.cors_origins == ["*"]
+    assert blank_settings.cors_origins == [
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://localhost:3000",
+    ]
 
     # Direct list input should pass through unchanged
     list_settings = Settings(_env_file=None, cors_origins=["https://example.edu"])
@@ -69,9 +86,6 @@ def test_settings_validation_bounds() -> None:
     # Overlap equal to or exceeding chunk size prevents forward progress in sliding chunkers
     with pytest.raises(ValidationError):
         Settings(_env_file=None, chunk_size_chars=500, chunk_overlap_chars=500)
-
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None, rate_limit_per_minute=-1)
 
 
 def test_settings_require_api_key() -> None:

@@ -82,6 +82,16 @@ class ChatTurn(BaseModel):
     content: str
 
 
+class SessionSummary(BaseModel):
+    """Sidebar metadata summarizing a saved local chat session in SQLite."""
+
+    session_id: str
+    # Short title derived from the session's first user question
+    title: str
+    message_count: int = Field(ge=0)
+    updated_at: str
+
+
 class AnswerResponse(BaseModel):
     """Complete structured answer returned by `RAGService.answer()` and `POST /api/chat`."""
 

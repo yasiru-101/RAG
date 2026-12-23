@@ -7,7 +7,7 @@ import anthropic
 from rag.config import Settings
 from rag.generation import CitationAnswerer, QueryRewriter
 from rag.ingestion import ingest_directory
-from rag.models import AnswerResponse, DocumentInfo, IngestSummary
+from rag.models import AnswerResponse, ChatTurn, DocumentInfo, IngestSummary, SessionSummary
 from rag.retrieval import Embedder, FastEmbedder, HybridRetriever, SQLiteRAGStore
 
 
@@ -90,6 +90,14 @@ class RAGService:
     def clear_session(self, session_id: str) -> None:
         """Erase persisted multi-turn history for `session_id`."""
         self.store.clear_session(session_id)
+
+    def list_sessions(self, limit: int = 30) -> list[SessionSummary]:
+        """Return saved local chat sessions ordered newest-first for the UI sidebar."""
+        return self.store.list_sessions(limit=limit)
+
+    def get_session_messages(self, session_id: str) -> list[ChatTurn]:
+        """Return the full chronological message history for one saved session."""
+        return self.store.get_session_messages(session_id)
 
     def answer(self, question: str, session_id: str | None = None) -> AnswerResponse:
         """

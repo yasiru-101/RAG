@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 import sys
+import threading
+import webbrowser
 
 import anthropic
 from rich.console import Console
@@ -99,7 +101,25 @@ def _cmd_ask(args: argparse.Namespace) -> None:
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
-    """Start the FastAPI backend and built-in single-page chat UI."""
+    """Start the local FastAPI backend and built-in single-page chat UI."""
+    if args.sync:
+        settings = get_settings()
+        with RAGService.from_settings(settings) as service:
+            summary = service.ingest(force=False)
+        console.print(
+            f"[green]Synced PDFs:[/green] +{summary.added} added, "
+            f"{summary.updated} updated, {summary.skipped} skipped, "
+            f"{summary.removed} removed ({summary.total_chunks} total chunks)."
+        )
+
+    if args.open:
+        # Map wildcard bind host 0.0.0.0 to loopback so the browser opens a reachable local URL
+        browser_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host
+        url = f"http://{browser_host}:{args.port}"
+        timer = threading.Timer(1.2, webbrowser.open, args=[url])
+        timer.daemon = True
+        timer.start()
+
     uvicorn.run(
         "rag.api.app:create_app",
         factory=True,
@@ -138,6 +158,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", type=str, default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--reload", action="store_true")
+    p_serve.add_argument(
+        "--sync",
+        action="store_true",
+        help="Run incremental PDF ingestion before starting the local server",
+    )
+    p_serve.add_argument(
+        "--open",
+        action="store_true",
+        help="Automatically open the chat UI in your default browser after startup",
+    )
     p_serve.set_defaults(func=_cmd_serve)
 
     return parser
